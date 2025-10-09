@@ -130,7 +130,7 @@ interface Invoice {
   taxAmount: number;
   discountAmount: number;
   total: number;
-  status: "draft" | "sent" | "paid" | "overdue" | "cancelled";
+  status: "draft" | "sent" | "borrow" | "paid" | "overdue" | "cancelled";
   paymentMethod: "cash" | "card" | "bank_transfer" | "credit";
   notes: string;
   borrow?: boolean;
@@ -1093,7 +1093,7 @@ export default function Sales() {
   );
 
   const getStatusBadge = (status: string, borrow?: boolean) => {
-    if (borrow) {
+    if (status === "borrow") {
       return (
         <Badge variant="default" className="bg-purple-100 text-purple-800">
           {t("finance.borrow", "Borrow")}
@@ -1134,6 +1134,9 @@ export default function Sales() {
         return <Badge variant="outline">{t("common.unknown")}</Badge>;
     }
   };
+
+  const canDownloadInvoice = (inv: Invoice) =>
+    inv.status === "borrow" || inv.status === "paid";
 
   const calculateItemTotal = (item: Partial<InvoiceItem>) => {
     const quantity = item.quantity || 0;
@@ -1360,7 +1363,7 @@ export default function Sales() {
         taxAmount: Number(newInvoice.taxAmount ?? 0),
         discountAmount: Number(newInvoice.discountAmount ?? 0),
         total: Number(newInvoice.total ?? 0),
-        status: (result.status as any) || "draft",
+        status: "draft",
         paymentMethod: (newInvoice.paymentMethod || "cash") as any,
         notes: newInvoice.notes || "",
         borrow: !!forBorrow,
@@ -1457,9 +1460,13 @@ export default function Sales() {
       awaiting_payment: "sent",
       processing: "sent",
       in_progress: "sent",
-      open: "sent",
-      issued: "sent",
-      created: "sent",
+      open: "draft",
+      issued: "draft",
+      created: "draft",
+      // Borrow equivalents
+      borrow: "borrow",
+      borrowed: "borrow",
+      loan: "borrow",
       // Overdue equivalents
       overdue: "overdue",
       past_due: "overdue",
@@ -1469,7 +1476,9 @@ export default function Sales() {
     const status: Invoice["status"] = isCancelled
       ? "cancelled"
       : (map[rawStatus] ??
-        (["draft", "sent", "paid", "overdue", "cancelled"].includes(rawStatus)
+        (["draft", "sent", "borrow", "paid", "overdue", "cancelled"].includes(
+          rawStatus,
+        )
           ? (rawStatus as Invoice["status"])
           : "draft"));
 
@@ -1554,6 +1563,10 @@ export default function Sales() {
 
     try {
       const payload: any = { status: newStatus };
+      if (newStatus === "borrow") {
+        payload.borrow = true;
+        payload.isBorrow = true;
+      }
       if (reason) payload.cancellationReason = reason;
 
       const result = await serverUpdateInvoice(invoiceId, payload);
@@ -3077,34 +3090,38 @@ export default function Sales() {
                       </TableCell>
                       <TableCell className="w-[140px]">
                         <div className="flex gap-1 justify-end">
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => {
-                              setSelectedInvoice(invoice);
-                              setIsViewDialogOpen(true);
-                            }}
-                          >
-                            <Eye className="h-4 w-4" />
-                          </Button>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => {
-                              buildInvoicePDF(invoice);
-                              toast({
-                                title: t(
-                                  "sales.toast.invoice_downloaded_title",
-                                ),
-                                description: t(
-                                  "sales.toast.invoice_downloaded_desc_number",
-                                  { number: invoice.invoiceNumber },
-                                ),
-                              });
-                            }}
-                          >
-                            <Download className="h-4 w-4" />
-                          </Button>
+                          {canDownloadInvoice(invoice) && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => {
+                                setSelectedInvoice(invoice);
+                                setIsViewDialogOpen(true);
+                              }}
+                            >
+                              <Eye className="h-4 w-4" />
+                            </Button>
+                          )}
+                          {canDownloadInvoice(invoice) && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => {
+                                buildInvoicePDF(invoice);
+                                toast({
+                                  title: t(
+                                    "sales.toast.invoice_downloaded_title",
+                                  ),
+                                  description: t(
+                                    "sales.toast.invoice_downloaded_desc_number",
+                                    { number: invoice.invoiceNumber },
+                                  ),
+                                });
+                              }}
+                            >
+                              <Download className="h-4 w-4" />
+                            </Button>
+                          )}
                           {invoice.status === "draft" && (
                             <>
                               <Button
@@ -3130,17 +3147,31 @@ export default function Sales() {
                           )}
                           {invoice.status === "sent" && (
                             <>
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                disabled={updatingIds.has(invoice.id)}
-                                onClick={() =>
-                                  updateInvoiceStatus(invoice.id, "paid")
-                                }
-                                className="text-green-600"
-                              >
-                                {t("sales.mark_paid")}
-                              </Button>
+                              {invoice.borrow ? (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  disabled={updatingIds.has(invoice.id)}
+                                  onClick={() =>
+                                    updateInvoiceStatus(invoice.id, "borrow")
+                                  }
+                                  className="text-purple-600"
+                                >
+                                  {t("sales.mark_borrow", "Mark Borrow")}
+                                </Button>
+                              ) : (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  disabled={updatingIds.has(invoice.id)}
+                                  onClick={() =>
+                                    updateInvoiceStatus(invoice.id, "paid")
+                                  }
+                                  className="text-green-600"
+                                >
+                                  {t("sales.mark_paid")}
+                                </Button>
+                              )}
                               <Button
                                 variant="outline"
                                 size="sm"
@@ -3194,34 +3225,36 @@ export default function Sales() {
                     {formatCurrency(invoice.total)}
                   </span>
                 </div>
-                <div className="mt-4 grid grid-cols-2 gap-2">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      setSelectedInvoice(invoice);
-                      setIsViewDialogOpen(true);
-                    }}
-                  >
-                    <Eye className="h-4 w-4" /> {t("common.view", "View")}
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      buildInvoicePDF(invoice);
-                      toast({
-                        title: t("sales.toast.invoice_downloaded_title"),
-                        description: t(
-                          "sales.toast.invoice_downloaded_desc_number",
-                          { number: invoice.invoiceNumber },
-                        ),
-                      });
-                    }}
-                  >
-                    <Download className="h-4 w-4" /> PDF
-                  </Button>
-                </div>
+                {canDownloadInvoice(invoice) && (
+                  <div className="mt-4 grid gap-2 grid-cols-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        setSelectedInvoice(invoice);
+                        setIsViewDialogOpen(true);
+                      }}
+                    >
+                      <Eye className="h-4 w-4" /> {t("common.view", "View")}
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        buildInvoicePDF(invoice);
+                        toast({
+                          title: t("sales.toast.invoice_downloaded_title"),
+                          description: t(
+                            "sales.toast.invoice_downloaded_desc_number",
+                            { number: invoice.invoiceNumber },
+                          ),
+                        });
+                      }}
+                    >
+                      <Download className="h-4 w-4" /> PDF
+                    </Button>
+                  </div>
+                )}
                 {(invoice.status === "draft" || invoice.status === "sent") && (
                   <div className="mt-2 grid grid-cols-2 gap-2">
                     {invoice.status === "draft" && (
@@ -3249,17 +3282,31 @@ export default function Sales() {
                     )}
                     {invoice.status === "sent" && (
                       <>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          className="text-green-600"
-                          disabled={updatingIds.has(invoice.id)}
-                          onClick={() =>
-                            updateInvoiceStatus(invoice.id, "paid")
-                          }
-                        >
-                          {t("sales.mark_paid")}
-                        </Button>
+                        {invoice.borrow ? (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="text-purple-600"
+                            disabled={updatingIds.has(invoice.id)}
+                            onClick={() =>
+                              updateInvoiceStatus(invoice.id, "borrow")
+                            }
+                          >
+                            {t("sales.mark_borrow", "Mark Borrow")}
+                          </Button>
+                        ) : (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="text-green-600"
+                            disabled={updatingIds.has(invoice.id)}
+                            onClick={() =>
+                              updateInvoiceStatus(invoice.id, "paid")
+                            }
+                          >
+                            {t("sales.mark_paid")}
+                          </Button>
+                        )}
                         <Button
                           variant="outline"
                           size="sm"
@@ -3486,23 +3533,25 @@ export default function Sales() {
                 )}
 
               <div className="flex gap-2">
-                <Button
-                  className="flex-1"
-                  onClick={() => {
-                    if (!selectedInvoice) return;
-                    buildInvoicePDF(selectedInvoice);
-                    toast({
-                      title: t("sales.toast.invoice_downloaded_title"),
-                      description: t(
-                        "sales.toast.invoice_downloaded_desc_number",
-                        { number: selectedInvoice.invoiceNumber },
-                      ),
-                    });
-                  }}
-                >
-                  <Download className="mr-2 h-4 w-4" />
-                  {t("sales.download_pdf")}
-                </Button>
+                {selectedInvoice && canDownloadInvoice(selectedInvoice) && (
+                  <Button
+                    className="flex-1"
+                    onClick={() => {
+                      if (!selectedInvoice) return;
+                      buildInvoicePDF(selectedInvoice);
+                      toast({
+                        title: t("sales.toast.invoice_downloaded_title"),
+                        description: t(
+                          "sales.toast.invoice_downloaded_desc_number",
+                          { number: selectedInvoice.invoiceNumber },
+                        ),
+                      });
+                    }}
+                  >
+                    <Download className="mr-2 h-4 w-4" />
+                    {t("sales.download_pdf")}
+                  </Button>
+                )}
                 {selectedInvoice.status !== "cancelled" &&
                   selectedInvoice.status !== "paid" && (
                     <Button
